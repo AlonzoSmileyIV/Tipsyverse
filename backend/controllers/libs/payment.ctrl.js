@@ -362,43 +362,16 @@ const paymentCtrl = {
     try {
       if (["checkout.session.completed", "checkout.session.async_payment_succeeded"].includes(event.type)) {
         const session = event.data.object;
-        const requestId = session.metadata?.paymentRequestId || session.client_reference_id;
-        const requestDoc = await PaymentRequest.findById(requestId).lean();
-        if (
-          requestDoc &&
-          String(requestDoc.event) === String(session.metadata?.eventId) &&
-          session.payment_status === "paid"
-        ) {
-          await Payment.updateOne(
-            { "stripe.checkoutSessionId": session.id },
-            {
-              $setOnInsert: {
-                event: requestDoc.event,
-                paymentRequest: requestDoc._id,
-                amount: Number(session.amount_total || 0) / 100,
-                method: "stripe",
-                reference: session.payment_intent || session.id,
-                receivedAt: new Date(),
-              },
-              $set: {
-                status: "recorded",
-                "stripe.checkoutSessionId": session.id,
-                "stripe.paymentIntentId": session.payment_intent || "",
-                "stripe.customerId": session.customer || "",
-              },
-            },
-            { upsert: true }
-          );
-          await PaymentRequest.updateOne(
-            { _id: requestDoc._id },
-            {
-              $set: {
-                status: "completed",
-                stripePaymentIntentId: session.payment_intent || "",
-              },
-            }
-          );
-          await syncEventPaymentPolicy(requestDoc.event);
+        if (session.payment_status === "paid") {
+          const intent = await stripe.paymentIntents.retrieve(session.payment_intent);
+          const requestId = session.metadata?.paymentRequestId || session.client_reference_id;
+          if (requestId && intent.metadata?.paymentRequestId && requestId !== intent.metadata.paymentRequestId) throw new Error("Stripe request mismatch.");
+          if (session.metadata?.eventId && intent.metadata?.eventId && session.metadata.eventId !== intent.metadata.eventId) throw new Error("Stripe event mismatch.");
+          if (intent.status !== "succeeded") throw new Error("Stripe intent not settled.");
+          event = { ...event, type: "payment_intent.succeeded", data: { object: {
+            ...intent, metadata: { ...session.metadata, ...intent.metadata, ...(requestId ? { paymentRequestId: requestId } : {}) },
+            checkoutSessionId: session.id,
+          } } };
         }
       }
 
@@ -416,11 +389,15 @@ const paymentCtrl = {
         // A processor success is real money even if cancellation/repricing won
         // a race after intent creation. Always retain it in the immutable
         // ledger; policy synchronization will surface any resulting credit.
-        const paymentRequest = await PaymentRequest.findById(
-          intent.metadata?.paymentRequestId
-        ).lean();
+        const requestId = intent.metadata?.paymentRequestId;
+        const paymentRequest = requestId ? await PaymentRequest.findById(requestId).lean()
+          : await PaymentRequest.findOne({ stripePaymentIntentId: intent.id, provider: "stripe" }).lean();
         const reconciledEventId = paymentRequest?.event || intent.metadata?.eventId;
-        if (reconciledEventId && (!paymentRequest || String(paymentRequest.event) === intent.metadata?.eventId)) {
+        if (requestId && !paymentRequest) throw new Error("Stripe payment request not found.");
+        if (paymentRequest && intent.metadata?.eventId && String(paymentRequest.event) !== intent.metadata.eventId) throw new Error("Stripe event mismatch.");
+        if (!reconciledEventId || !await Event.exists({ _id: reconciledEventId })) throw new Error("Stripe payment event not found.");
+        if (intent.currency !== "usd" || !Number.isSafeInteger(intent.amount_received) || intent.amount_received <= 0) throw new Error("Invalid Stripe settlement.");
+        if (reconciledEventId) {
           await Payment.updateOne(
             { "stripe.paymentIntentId": intent.id },
             {
@@ -431,21 +408,29 @@ const paymentCtrl = {
                 method: "stripe",
                 reference: intent.latest_charge || intent.id,
                 receivedAt: new Date(),
+                status: "recorded",
               },
               $set: {
-                status: "recorded",
                 "stripe.paymentIntentId": intent.id,
+                ...(intent.checkoutSessionId ? { "stripe.checkoutSessionId": intent.checkoutSessionId } : {}),
                 "stripe.chargeId": intent.latest_charge || "",
                 "stripe.customerId": intent.customer || "",
               },
             },
             { upsert: true }
           );
+          await Payment.updateOne(
+            { "stripe.paymentIntentId": intent.id, status: { $in: ["processing", "requires_action", "failed"] } },
+            { $set: { status: "recorded", amount: intent.amount_received / 100 } }
+          );
           if (paymentRequest) {
-            await PaymentRequest.updateOne(
-              { _id: paymentRequest._id },
-              { $set: { status: "completed" } }
-            );
+            const paid = await netRecordedPayments(reconciledEventId, { paymentRequest: paymentRequest._id });
+            if (Math.round(paid * 100) >= Math.round(paymentRequest.amountRequested * 100)) {
+              await PaymentRequest.updateOne(
+                { _id: paymentRequest._id },
+                { $set: { status: "completed", stripePaymentIntentId: intent.id } }
+              );
+            }
           }
           const intentLedgerVersion = Number(intent.metadata?.ledgerVersion);
           if (!paymentRequest && Number.isSafeInteger(intentLedgerVersion)) {
