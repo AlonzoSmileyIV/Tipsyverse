@@ -269,6 +269,22 @@ const BartenderProfileSchema = new mongoose.Schema(
       updatedAt: { type: Date },
     },
 
+    stripeConnect: {
+      // Keep an unconfigured account absent rather than storing an empty
+      // string, so the sparse unique index only contains real Stripe IDs.
+      accountId: { type: String, trim: true, select: false },
+      status: {
+        type: String,
+        enum: ["not_started", "pending", "enabled", "restricted"],
+        default: "not_started",
+      },
+      detailsSubmitted: { type: Boolean, default: false },
+      payoutsEnabled: { type: Boolean, default: false },
+      chargesEnabled: { type: Boolean, default: false },
+      requirementsDue: { type: [String], default: [] },
+      updatedAt: { type: Date, default: null },
+    },
+
     availabilityRules: { type: [AvailabilityRuleSchema], default: [] },
 
     // concrete busy times (events/custom) for conflict checks
@@ -433,6 +449,10 @@ userSchema.set("toJSON", {
 
 /* Helpful indexes for bartender features */
 userSchema.index({ "bartenderProfile.status": 1 });
+userSchema.index(
+  { "bartenderProfile.stripeConnect.accountId": 1 },
+  { unique: true, sparse: true }
+);
 userSchema.index({ "bartenderProfile.serviceAddresses.location": "2dsphere" });
 userSchema.index({
   "bartenderProfile.shareLiveLocation.lastPoint": "2dsphere",
