@@ -21,6 +21,7 @@ import CommentModel from './libs/comment.model.js';
 import EventModel from './libs/event.model.js';
 import PaymentModel from './libs/payment.model.js';
 import PaymentRequestModel from './libs/paymentrequest.model.js';
+import PaymentReceiptModel from './libs/paymentreceipt.model.js';
 import BidModel from './libs/bid.model.js';
 import AssignmentModel from './libs/assignment.model.js';
 import PaymentMethodModel from './libs/paymentmethod.model.js';
@@ -62,6 +63,7 @@ export {
     EventModel,
     PaymentModel,
     PaymentRequestModel,
+    PaymentReceiptModel,
     BidModel,
     AssignmentModel,
     PaymentMethodModel,

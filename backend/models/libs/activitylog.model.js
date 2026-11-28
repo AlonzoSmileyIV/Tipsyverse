@@ -86,7 +86,15 @@ const ActivityLogSchema = new Schema(
       tenantId: { type: Schema.Types.ObjectId, ref: "Tenant" },
       organizationId: { type: Schema.Types.ObjectId },
       companyId: { type: Schema.Types.ObjectId },
+      transactionReference: String,
+      webhookEventId: String,
+      transactionReferences: [String],
+      discrepancies: Schema.Types.Mixed,
     },
+
+    // Bounded by logActivity before persistence. Payment/receipt logs use this
+    // for non-sensitive receipt and transaction identifiers.
+    meta: Schema.Types.Mixed,
 
     // Optional: link discussion/notes to a log line
     notes: [{ type: Schema.Types.ObjectId, ref: "Note" }],

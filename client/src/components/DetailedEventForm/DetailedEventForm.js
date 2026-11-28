@@ -160,12 +160,12 @@ const getNextWeekendWindow = () => {
 };
 
 /* ----------------------- main event detail component ----------------------- */
-const DetailedEventForm = ({ event, readOnly = true, onClose, onSaved }) => {
+const DetailedEventForm = ({ event, readOnly = true, onClose, onSaved, initialStep = 0, onStepChange }) => {
   const loggedInUser = useSelector((state) => state.users.loggedInUser)?.user;
   const dispatch = useDispatch();
 
   // UI state
-  const [active, setActive] = useState(0);
+  const [active, setActive] = useState(initialStep);
   const [saving, setSaving] = useState(false);
   const [alertOpen, setAlertOpen] = useState(false);
   const [alertMsg, setAlertMsg] = useState("");
@@ -176,6 +176,14 @@ const DetailedEventForm = ({ event, readOnly = true, onClose, onSaved }) => {
   const [procurementGuideOpen, setProcurementGuideOpen] = useState(false);
   const [procurementGuideMode, setProcurementGuideMode] = useState("rule");
   const [activityLogOpen, setActivityLogOpen] = useState(false);
+
+  useEffect(() => {
+    setActive(initialStep);
+  }, [initialStep]);
+
+  useEffect(() => {
+    onStepChange?.(active);
+  }, [active, onStepChange]);
 
   // Which tab is active: "assign" | "remove" | "replace"
   const [manageBartendersOpen, setManageBartendersOpen] = useState(false);
@@ -1338,6 +1346,8 @@ const DetailedEventForm = ({ event, readOnly = true, onClose, onSaved }) => {
   );
   const [policySaving, setPolicySaving] = useState(false);
   const [payments, setPayments] = useState(event?.payments || []);
+  const [receipts, setReceipts] = useState([]);
+  const [syncingStripe, setSyncingStripe] = useState(false);
   const [paymentForm, setPaymentForm] = useState({
     amount: "",
     method: paymentProvider || "paypal",
@@ -1347,6 +1357,47 @@ const DetailedEventForm = ({ event, readOnly = true, onClose, onSaved }) => {
   });
 
   const activePayments = payments.filter(isSettledPayment);
+
+  const syncStripePayments = async () => {
+    setSyncingStripe(true);
+    try {
+      const response = await api.post(`/payments/event/${event._id}/sync-stripe`);
+      const [paymentResponse, receiptResponse] = await Promise.all([
+        api.get(`/payments/event/${event._id}`),
+        api.get(`/payments/event/${event._id}/receipts`),
+      ]);
+      setPayments(paymentResponse.data?.data || []);
+      setReceipts(receiptResponse.data?.data || []);
+      const discrepancies = response.data?.data?.discrepancies?.length || 0;
+      setAlertType(discrepancies ? "warning" : "success");
+      setAlertMsg(discrepancies ? "Stripe sync completed with items requiring review." : "Stripe payments synchronized successfully.");
+      setAlertOpen(true);
+      onSaved?.(event);
+    } catch (error) {
+      setAlertType("error");
+      setAlertMsg(error?.response?.data?.message || "Stripe synchronization failed.");
+      setAlertOpen(true);
+    } finally {
+      setSyncingStripe(false);
+    }
+  };
+
+  const downloadReceipt = async (receipt) => {
+    const response = await api.get(`/payments/receipts/${receipt._id}/pdf`, { responseType: "blob" });
+    const url = URL.createObjectURL(response.data);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = `${receipt.receiptNumber}.pdf`;
+    anchor.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const resendReceipt = async (receipt) => {
+    await api.post(`/payments/receipts/${receipt._id}/resend`, {});
+    setAlertType("success");
+    setAlertMsg(`Receipt ${receipt.receiptNumber} queued for any undelivered recipients.`);
+    setAlertOpen(true);
+  };
   const eventSummaryPaidTotal =
     Number(event?.payment?.paidTotal) ||
     Number(event?.recordedPaidTotal) ||
@@ -1483,15 +1534,17 @@ const DetailedEventForm = ({ event, readOnly = true, onClose, onSaved }) => {
         setPaymentsLoading(true);
         setPaymentMethodsLoading(true);
         setPaymentMethodsError("");
-        const [requestRes, paymentRes] = await Promise.all([
+        const [requestRes, paymentRes, receiptRes] = await Promise.all([
           api.get(`/payment-requests/event/${event._id}`),
           api.get(`/payments/event/${event._id}`),
+          api.get(`/payments/event/${event._id}/receipts`),
         ]);
 
         if (ignore) return;
 
         const existingRequests = requestRes.data?.data || [];
         const existingPayments = paymentRes.data?.data || [];
+        setReceipts(receiptRes.data?.data || []);
         const summaryPaidTotal =
           Number(event?.payment?.paidTotal) ||
           Number(event?.recordedPaidTotal) ||
@@ -4433,6 +4486,14 @@ We wanted to confirm the details you entered and ask a few quick questions so we
       {active === 3 && (
         <Grid container spacing={2}>
           <Grid item xs={12}>
+            <Stack direction={{ xs: "column", sm: "row" }} spacing={1} justifyContent="space-between">
+              <Typography variant="h6">Payments & receipts</Typography>
+              <Button variant="outlined" onClick={syncStripePayments} disabled={syncingStripe}>
+                {syncingStripe ? "Syncing…" : "Sync with Stripe"}
+              </Button>
+            </Stack>
+          </Grid>
+          <Grid item xs={12}>
             <Paper variant="outlined" sx={{ p: 2, borderRadius: 2 }}>
               <PaymentStatusSummary
                 paymentStatus={paymentStatus}
@@ -4815,6 +4876,20 @@ We wanted to confirm the details you entered and ask a few quick questions so we
                 formatDate={(value) => moment(value).format("MMM D, YYYY")}
                 onPaymentAction={openPaymentAction}
               />
+            </Paper>
+          </Grid>
+          <Grid item xs={12}>
+            <Paper variant="outlined" sx={{ p: 2 }}>
+              <Typography variant="subtitle1" fontWeight={700}>Receipt history</Typography>
+              {receipts.length === 0 ? (
+                <Typography variant="body2" color="text.secondary">No receipts have been generated.</Typography>
+              ) : receipts.map((receipt) => (
+                <Stack key={receipt._id} direction={{ xs: "column", sm: "row" }} spacing={1} alignItems={{ sm: "center" }} sx={{ mt: 1 }}>
+                  <Typography variant="body2" sx={{ flex: 1 }}>{receipt.receiptNumber} — {fmtMoney((receipt.amountCents || 0) / 100)}</Typography>
+                  <Button size="small" onClick={() => downloadReceipt(receipt)}>Download PDF</Button>
+                  <Button size="small" onClick={() => resendReceipt(receipt)}>Resend</Button>
+                </Stack>
+              ))}
             </Paper>
           </Grid>
 

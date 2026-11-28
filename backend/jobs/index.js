@@ -9,6 +9,7 @@ import minuteEventClockInReminderJob from "./libs/minuteEventClockInReminder.job
 import { startJobLeadership } from "./libs/jobLeadership.js";
 import emailOutboxRetryJob from "./libs/emailOutboxRetry.job.js";
 import eventPaymentPolicyJob from "./libs/eventPaymentPolicy.job.js";
+import stripePaymentReconciliationJob from "./libs/stripePaymentReconciliation.job.js";
 
 // This registry is the only place recurring jobs are enabled. Leadership wraps
 // the initializers so horizontally scaled API instances do not perform the
@@ -30,6 +31,7 @@ const initializeScheduledJobs = () => {
     minuteEventClockInReminderJob(),
     emailOutboxRetryJob(),
     eventPaymentPolicyJob(),
+    stripePaymentReconciliationJob(),
   ]);
 };
 

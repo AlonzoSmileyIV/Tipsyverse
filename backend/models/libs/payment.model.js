@@ -6,6 +6,9 @@ const PaymentSchema = new mongoose.Schema(
     paymentRequest: { type: mongoose.Schema.Types.ObjectId, ref: "PaymentRequest" },
 
     amount: { type: Number, required: true },
+    // Integer minor units are authoritative for provider-originated money.
+    // `amount` remains for compatibility with existing finance projections.
+    amountCents: { type: Number, min: 0 },
     method: {
       type: String,
       enum: ["stripe", "square", "paypal", "venmo", "cashapp", "zelle", "cash", "check", "other"],
@@ -67,12 +70,18 @@ const PaymentSchema = new mongoose.Schema(
       chargeId: String,
       customerId: String,
       refundId: String,
+      currency: { type: String, default: "usd", lowercase: true },
+      feeCents: { type: Number, min: 0, default: 0 },
+      netCents: { type: Number },
+      webhookEventIds: [{ type: String }],
     },
   },
   { timestamps: true, optimisticConcurrency: true }
 );
 
 PaymentSchema.index({ "stripe.paymentIntentId": 1 }, { unique: true, sparse: true });
+PaymentSchema.index({ "stripe.checkoutSessionId": 1 }, { sparse: true });
+PaymentSchema.index({ "stripe.chargeId": 1 }, { sparse: true });
 PaymentSchema.index({ event: 1, status: 1, receivedAt: -1 });
 PaymentSchema.index({ paymentRequest: 1, status: 1 });
 
