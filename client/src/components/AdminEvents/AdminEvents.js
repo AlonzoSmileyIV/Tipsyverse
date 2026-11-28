@@ -27,7 +27,7 @@ import {
 import { DataGrid } from "@mui/x-data-grid";
 import moment from "moment";
 import { useDispatch, useSelector } from "react-redux";
-import { useSearchParams } from "react-router-dom";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
   fetchAllEvents,
   fetchEventById,
@@ -203,6 +203,8 @@ const STAT_FILTERS = {
 
 const AdminEvents = () => {
   const dispatch = useDispatch();
+  const location = useLocation();
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down("sm"));
@@ -216,13 +218,28 @@ const AdminEvents = () => {
 
   const [selected, setSelected] = useState(null);
   const [alert, setAlert] = useState(null);
-  const [activeStat, setActiveStat] = useState("all");
+  const [activeStat, setActiveStat] = useState(searchParams.get("filter") || "all");
   const [invoiceEvent, setInvoiceEvent] = useState(null);
   const [sendingInvoice, setSendingInvoice] = useState(false);
   const [invoiceFullDetail, setInvoiceFullDetail] = useState(true);
   const [invoiceLoading, setInvoiceLoading] = useState(false);
   const [invoicePreview, setInvoicePreview] = useState(null);
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useState(searchParams.get("q") || "");
+
+  const eventRoute = useMemo(() => {
+    const parts = location.pathname.split("/").filter(Boolean);
+    if (parts[0] !== "admin" || parts[1] !== "events") return {};
+    return { eventId: parts[2], tab: parts[3] };
+  }, [location.pathname]);
+  const tabSegments = useMemo(() => ["confirm-info", "questions", "cost-details", "payment", "review"], []);
+  const defaultStep = useCallback((event) => {
+    const value = String(event?.status || "");
+    if (["submitted", "pending"].includes(value)) return 0;
+    if (value === "awaiting_response") return 1;
+    if (["confirmed", "ready_to_assign", "bidding", "selecting", "reminder_sent", "in_progress"].includes(value)) return 3;
+    if (["completed", "closed", "canceled"].includes(value)) return 4;
+    return 2;
+  }, []);
 
   // Selectors normally return an array, but normalizing here keeps the admin
   // surface resilient while the initial request is unresolved.
@@ -277,6 +294,7 @@ const AdminEvents = () => {
     if (!row?._id) return;
     const fullEvent = await dispatch(fetchEventById(row._id)).unwrap();
     setSelected(fullEvent);
+    navigate(`/admin/events/${row._id}/${tabSegments[defaultStep(fullEvent)]}${location.search}`);
   };
 
   const handleOpenInvoiceDialog = async (row) => {
@@ -332,28 +350,42 @@ const AdminEvents = () => {
 
   const handleCloseDetails = () => {
     setSelected(null);
-    if (searchParams.get("eventId")) {
-      const nextParams = new URLSearchParams(searchParams);
-      nextParams.delete("eventId");
-      setSearchParams(nextParams, { replace: true });
-    }
+    navigate(`/admin/events${location.search}`);
   };
 
   useEffect(() => {
     // Supporting eventId in the URL makes links from alerts and other admin
     // modules open the same drawer without duplicating an event-detail route.
-    const eventId = searchParams.get("eventId");
+    const eventId = eventRoute.eventId || searchParams.get("eventId");
     if (!eventId || selected?._id === eventId) return;
     dispatch(fetchEventById(eventId))
       .unwrap()
-      .then((fullEvent) => setSelected(fullEvent))
-      .catch(() =>
+      .then((fullEvent) => {
+        setSelected(fullEvent);
+        if (!eventRoute.tab) navigate(`/admin/events/${eventId}/${tabSegments[defaultStep(fullEvent)]}${location.search}`, { replace: true });
+      })
+      .catch(() => {
         setAlert({
           message: "We could not open that event from the link.",
           severity: "error",
-        })
-      );
-  }, [dispatch, searchParams, selected?._id]);
+        });
+        navigate(`/admin/events${location.search}`, { replace: true });
+      });
+  }, [defaultStep, dispatch, eventRoute.eventId, eventRoute.tab, location.search, navigate, searchParams, selected?._id, tabSegments]);
+
+  useEffect(() => {
+    if (eventRoute.tab && !tabSegments.includes(eventRoute.tab)) {
+      setAlert({ message: "That event step is not supported.", severity: "warning" });
+      navigate(`/admin/events/${eventRoute.eventId}${location.search}`, { replace: true });
+    }
+  }, [eventRoute.eventId, eventRoute.tab, location.search, navigate, tabSegments]);
+
+  useEffect(() => {
+    const next = new URLSearchParams(searchParams);
+    search ? next.set("q", search) : next.delete("q");
+    activeStat !== "all" ? next.set("filter", activeStat) : next.delete("filter");
+    if (next.toString() !== searchParams.toString()) setSearchParams(next, { replace: true });
+  }, [activeStat, search, searchParams, setSearchParams]);
 
   const handleDownloadExcel = async () => {
     const XLSX = await loadSpreadsheet();
@@ -533,6 +565,11 @@ const AdminEvents = () => {
     },
   ];
 
+  const handleEventStepChange = useCallback((step) => {
+    if (!selected?._id || tabSegments[step] === eventRoute.tab) return;
+    navigate(`/admin/events/${selected._id}/${tabSegments[step]}${location.search}`);
+  }, [eventRoute.tab, location.search, navigate, selected?._id, tabSegments]);
+
   return (
     <Box>
       <Box sx={{ mb: 2 }}>
@@ -674,6 +711,8 @@ const AdminEvents = () => {
                   event={selected}
                   readOnly={false}
                   onClose={handleCloseDetails}
+                  initialStep={eventRoute.tab ? tabSegments.indexOf(eventRoute.tab) : defaultStep(selected)}
+                  onStepChange={handleEventStepChange}
                   onSaved={async (updated) => {
                     // Re-read the persisted invoice snapshot after every save,
                     // rather than trusting a locally computed draft or stale row.

@@ -24,6 +24,10 @@ paymentRouter.post(
 paymentRouter.get("/", auth, paymentCtrl.viewPayments);
 paymentRouter.get("/event/:eventId", auth, paymentCtrl.viewPaymentsByEvent);
 paymentRouter.get("/request/:paymentRequestId", auth, paymentCtrl.viewPaymentsByPaymentRequest);
+paymentRouter.get("/event/:eventId/receipts", auth, paymentCtrl.viewReceiptsByEvent);
+paymentRouter.get("/receipts/:receiptId/pdf", auth, paymentCtrl.downloadReceipt);
+paymentRouter.post("/event/:eventId/sync-stripe", auth, paymentDedupe, paymentCtrl.syncEventWithStripe);
+paymentRouter.post("/receipts/:receiptId/resend", auth, paymentDedupe, paymentCtrl.resendReceipt);
 paymentRouter.get("/:id", auth, paymentCtrl.viewPaymentById);
 
 // UPDATE

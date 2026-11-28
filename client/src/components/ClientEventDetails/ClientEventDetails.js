@@ -203,6 +203,7 @@ export default function ClientEventDetailsDrawer({
 }) {
   const [loading, setLoading] = useState(false);
   const [payments, setPayments] = useState([]);
+  const [receipts, setReceipts] = useState([]);
   const [detailsTab, setDetailsTab] = useState("details");
   // "details" | "payments" | "attendance" | "reviews"
 
@@ -308,9 +309,10 @@ export default function ClientEventDetailsDrawer({
     setAssignmentsError("");
     try {
       // Load each section independently so one failing request does not hide the others.
-      const [paymentsResult, attendanceResult, assignmentsResult, reviewsResult] =
+      const [paymentsResult, receiptsResult, attendanceResult, assignmentsResult, reviewsResult] =
         await Promise.allSettled([
           api.get(`/payments/event/${eventId}`),
+          api.get(`/payments/event/${eventId}/receipts`),
           api.get(`/attendance?event=${eventId}`),
           api.get(`/assignments/event/${eventId}`),
           api.get(`/reviews/event/${eventId}`),
@@ -320,6 +322,9 @@ export default function ClientEventDetailsDrawer({
         setPayments(paymentsResult.value.data?.data || paymentsResult.value.data || []);
       } else {
         console.error("Failed to load event payments", paymentsResult.reason);
+      }
+      if (receiptsResult.status === "fulfilled") {
+        setReceipts(receiptsResult.value.data?.data || []);
       }
 
       if (attendanceResult.status === "fulfilled") {
@@ -531,6 +536,15 @@ export default function ClientEventDetailsDrawer({
     total: paymentTotal,
     paid: paidTotal,
   });
+  const downloadReceipt = async (receipt) => {
+    const response = await api.get(`/payments/receipts/${receipt._id}/pdf`, { responseType: "blob" });
+    const url = URL.createObjectURL(response.data);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = `${receipt.receiptNumber}.pdf`;
+    anchor.click();
+    URL.revokeObjectURL(url);
+  };
 
   useEffect(() => {
     if (detailsTab === "reviews" && !readyForReview) {
@@ -852,6 +866,15 @@ export default function ClientEventDetailsDrawer({
                       ))}
                     </Stack>
                   )}
+                  <Typography variant="subtitle2" sx={{ mt: 2 }}>Receipts</Typography>
+                  {receipts.length === 0 ? (
+                    <Typography variant="body2" color="text.secondary">No receipts available yet.</Typography>
+                  ) : receipts.map((receipt) => (
+                    <Stack key={receipt._id} direction="row" spacing={1} alignItems="center" sx={{ mt: 1 }}>
+                      <Typography variant="body2" sx={{ flex: 1 }}>{receipt.receiptNumber}</Typography>
+                      <Button size="small" onClick={() => downloadReceipt(receipt)}>Download PDF</Button>
+                    </Stack>
+                  ))}
                 </Stack>
               </Paper>
             )}

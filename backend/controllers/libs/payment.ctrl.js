@@ -22,6 +22,15 @@ import {
   savedCardIdempotencyKey,
 } from "../../utils/libs/stripeEventPayments.js";
 import { resolveEventMainContact } from "../../utils/libs/eventMainContact.js";
+import {
+  reconcileEventWithStripe,
+  reconcileSucceededIntent,
+} from "../../utils/libs/stripeReconciliation.js";
+import {
+  ensurePaymentReceipt,
+  generateReceiptPdf,
+} from "../../utils/libs/paymentReceipts.js";
+import { PaymentReceiptModel as PaymentReceipt } from "../../models/index.js";
 
 let stripeFactory = (secret) => new Stripe(secret);
 export const setPaymentStripeFactoryForTests = (factory) => {
@@ -211,6 +220,9 @@ const paymentCtrl = {
           { $inc: { "payment.ledgerVersion": 1 } }
         );
         await syncEventPaymentPolicy(event._id);
+        await ensurePaymentReceipt(payment._id, {
+          actor: actorFromReq(req),
+        });
         return res.status(201).json({ success: true, data: payment, paymentStatus: status });
       }
       if (status === "requires_action") {
@@ -362,43 +374,16 @@ const paymentCtrl = {
     try {
       if (["checkout.session.completed", "checkout.session.async_payment_succeeded"].includes(event.type)) {
         const session = event.data.object;
-        const requestId = session.metadata?.paymentRequestId || session.client_reference_id;
-        const requestDoc = await PaymentRequest.findById(requestId).lean();
-        if (
-          requestDoc &&
-          String(requestDoc.event) === String(session.metadata?.eventId) &&
-          session.payment_status === "paid"
-        ) {
-          await Payment.updateOne(
-            { "stripe.checkoutSessionId": session.id },
-            {
-              $setOnInsert: {
-                event: requestDoc.event,
-                paymentRequest: requestDoc._id,
-                amount: Number(session.amount_total || 0) / 100,
-                method: "stripe",
-                reference: session.payment_intent || session.id,
-                receivedAt: new Date(),
-              },
-              $set: {
-                status: "recorded",
-                "stripe.checkoutSessionId": session.id,
-                "stripe.paymentIntentId": session.payment_intent || "",
-                "stripe.customerId": session.customer || "",
-              },
-            },
-            { upsert: true }
-          );
-          await PaymentRequest.updateOne(
-            { _id: requestDoc._id },
-            {
-              $set: {
-                status: "completed",
-                stripePaymentIntentId: session.payment_intent || "",
-              },
-            }
-          );
-          await syncEventPaymentPolicy(requestDoc.event);
+        if (session.payment_status === "paid") {
+          const intent = await stripe.paymentIntents.retrieve(session.payment_intent);
+          const requestId = session.metadata?.paymentRequestId || session.client_reference_id;
+          if (requestId && intent.metadata?.paymentRequestId && requestId !== intent.metadata.paymentRequestId) throw new Error("Stripe request mismatch.");
+          if (session.metadata?.eventId && intent.metadata?.eventId && session.metadata.eventId !== intent.metadata.eventId) throw new Error("Stripe event mismatch.");
+          if (intent.status !== "succeeded") throw new Error("Stripe intent not settled.");
+          event = { ...event, type: "payment_intent.succeeded", data: { object: {
+            ...intent, metadata: { ...session.metadata, ...intent.metadata, ...(requestId ? { paymentRequestId: requestId } : {}) },
+            checkoutSessionId: session.id,
+          } } };
         }
       }
 
@@ -413,60 +398,13 @@ const paymentCtrl = {
 
       if (event.type === "payment_intent.succeeded") {
         const intent = event.data.object;
-        // A processor success is real money even if cancellation/repricing won
-        // a race after intent creation. Always retain it in the immutable
-        // ledger; policy synchronization will surface any resulting credit.
-        const paymentRequest = await PaymentRequest.findById(
-          intent.metadata?.paymentRequestId
-        ).lean();
-        const reconciledEventId = paymentRequest?.event || intent.metadata?.eventId;
-        if (reconciledEventId && (!paymentRequest || String(paymentRequest.event) === intent.metadata?.eventId)) {
-          await Payment.updateOne(
-            { "stripe.paymentIntentId": intent.id },
-            {
-              $setOnInsert: {
-                event: reconciledEventId,
-                ...(paymentRequest ? { paymentRequest: paymentRequest._id } : {}),
-                amount: intent.amount_received / 100,
-                method: "stripe",
-                reference: intent.latest_charge || intent.id,
-                receivedAt: new Date(),
-              },
-              $set: {
-                status: "recorded",
-                "stripe.paymentIntentId": intent.id,
-                "stripe.chargeId": intent.latest_charge || "",
-                "stripe.customerId": intent.customer || "",
-              },
-            },
-            { upsert: true }
-          );
-          if (paymentRequest) {
-            await PaymentRequest.updateOne(
-              { _id: paymentRequest._id },
-              { $set: { status: "completed" } }
-            );
-          }
-          const intentLedgerVersion = Number(intent.metadata?.ledgerVersion);
-          if (!paymentRequest && Number.isSafeInteger(intentLedgerVersion)) {
-            await Event.updateOne(
-              {
-                _id: reconciledEventId,
-                $or: [
-                  { "payment.ledgerVersion": intentLedgerVersion },
-                  ...(intentLedgerVersion === 0
-                    ? [
-                        { "payment.ledgerVersion": null },
-                        { "payment.ledgerVersion": { $exists: false } },
-                      ]
-                    : []),
-                ],
-              },
-              { $inc: { "payment.ledgerVersion": 1 } }
-            );
-          }
-          await syncEventPaymentPolicy(reconciledEventId);
-        }
+        await reconcileSucceededIntent({
+          stripe,
+          intent,
+          checkoutSessionId: intent.checkoutSessionId,
+          webhookEventId: event.id,
+          actor: { type: "System", label: { fullName: "Stripe webhook" } },
+        });
       }
 
       if (["payment_intent.processing", "payment_intent.requires_action", "payment_intent.payment_failed", "payment_intent.canceled"].includes(event.type)) {
@@ -548,6 +486,54 @@ const paymentCtrl = {
       console.error("Stripe webhook reconciliation failed:", error);
       return res.status(500).json({ message: "Webhook reconciliation failed." });
     }
+  },
+
+  syncEventWithStripe: async (req, res) => {
+    if (!isStaff(req.user)) return res.status(403).json({ message: "Not allowed" });
+    const stripe = stripeClient();
+    if (!stripe) return res.status(503).json({ message: "Stripe is unavailable." });
+    try {
+      const result = await reconcileEventWithStripe({
+        stripe,
+        eventId: req.params.eventId,
+        actor: actorFromReq(req),
+      });
+      return res.json({ success: true, data: result });
+    } catch (error) {
+      return res.status(error.statusCode || 502).json({ message: error.message || "Payment synchronization failed." });
+    }
+  },
+
+  viewReceiptsByEvent: async (req, res) => {
+    if (!(await canViewEvent(req.user, req.params.eventId))) return res.status(403).json({ message: "Not allowed" });
+    const receipts = await PaymentReceipt.find({ event: req.params.eventId })
+      .populate("payment", "amount amountCents method reference receivedAt stripe")
+      .sort({ generatedAt: -1 })
+      .lean();
+    return res.json({ success: true, data: receipts });
+  },
+
+  downloadReceipt: async (req, res) => {
+    const receipt = await PaymentReceipt.findById(req.params.receiptId).populate("event").populate("payment");
+    if (!receipt) return res.status(404).json({ message: "Receipt not found" });
+    if (!(await canViewEvent(req.user, receipt.event))) return res.status(403).json({ message: "Not allowed" });
+    const pdf = await generateReceiptPdf(receipt);
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", `attachment; filename="${receipt.receiptNumber}.pdf"`);
+    return res.send(pdf);
+  },
+
+  resendReceipt: async (req, res) => {
+    if (!isStaff(req.user)) return res.status(403).json({ message: "Not allowed" });
+    const receipt = await PaymentReceipt.findById(req.params.receiptId);
+    if (!receipt) return res.status(404).json({ message: "Receipt not found" });
+    for (const delivery of receipt.deliveries) {
+      if (!req.body?.recipient || delivery.recipient === String(req.body.recipient).toLowerCase()) delivery.status = "pending";
+    }
+    await receipt.save();
+    const updated = await ensurePaymentReceipt(receipt.payment, { deliver: true, actor: actorFromReq(req) });
+    req.logActivity?.({ action: "other", target: { model: "Event", id: receipt.event }, summary: "Receipt manually resent" });
+    return res.json({ success: true, data: updated });
   },
 
   createPayment: async (req, res) => {
