@@ -36,6 +36,12 @@ test("bartender profiles persist Connect state without exposing the account id",
         options.sparse === true
     )
   );
+  const unconfigured = new UserModel({ bartenderProfile: {} });
+  assert.equal(
+    unconfigured.bartenderProfile.stripeConnect.accountId,
+    undefined,
+    "unconfigured users must not collide in the sparse unique index"
+  );
 });
 
 test("connected account status is derived from Stripe capability state", () => {

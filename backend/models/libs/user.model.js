@@ -270,7 +270,9 @@ const BartenderProfileSchema = new mongoose.Schema(
     },
 
     stripeConnect: {
-      accountId: { type: String, trim: true, default: "", select: false },
+      // Keep an unconfigured account absent rather than storing an empty
+      // string, so the sparse unique index only contains real Stripe IDs.
+      accountId: { type: String, trim: true, select: false },
       status: {
         type: String,
         enum: ["not_started", "pending", "enabled", "restricted"],
