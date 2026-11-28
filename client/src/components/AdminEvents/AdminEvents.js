@@ -4,6 +4,7 @@ import React, {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import {
@@ -225,6 +226,8 @@ const AdminEvents = () => {
   const [invoiceLoading, setInvoiceLoading] = useState(false);
   const [invoicePreview, setInvoicePreview] = useState(null);
   const [search, setSearch] = useState(searchParams.get("q") || "");
+  const detailsLoadGeneration = useRef(0);
+  const closingEventId = useRef(null);
 
   const eventRoute = useMemo(() => {
     const parts = location.pathname.split("/").filter(Boolean);
@@ -349,22 +352,36 @@ const AdminEvents = () => {
   };
 
   const handleCloseDetails = () => {
+    // Invalidate any route-driven fetch that was already in flight. Without
+    // this guard, its completion can restore `selected` after the drawer has
+    // closed and make the drawer appear to reopen by itself.
+    detailsLoadGeneration.current += 1;
+    closingEventId.current = eventRoute.eventId || selected?._id || null;
     setSelected(null);
-    navigate(`/admin/events${location.search}`);
+    // Replace the deep event URL so Back and the close button both land on the
+    // event list instead of immediately reopening the same routed drawer.
+    navigate("/admin/events", { replace: true });
   };
 
   useEffect(() => {
+    const loadGeneration = ++detailsLoadGeneration.current;
     // Supporting eventId in the URL makes links from alerts and other admin
     // modules open the same drawer without duplicating an event-detail route.
     const eventId = eventRoute.eventId || searchParams.get("eventId");
-    if (!eventId || selected?._id === eventId) return;
+    if (!eventId) {
+      closingEventId.current = null;
+      return;
+    }
+    if (closingEventId.current === eventId || selected?._id === eventId) return;
     dispatch(fetchEventById(eventId))
       .unwrap()
       .then((fullEvent) => {
+        if (detailsLoadGeneration.current !== loadGeneration) return;
         setSelected(fullEvent);
         if (!eventRoute.tab) navigate(`/admin/events/${eventId}/${tabSegments[defaultStep(fullEvent)]}${location.search}`, { replace: true });
       })
       .catch(() => {
+        if (detailsLoadGeneration.current !== loadGeneration) return;
         setAlert({
           message: "We could not open that event from the link.",
           severity: "error",
