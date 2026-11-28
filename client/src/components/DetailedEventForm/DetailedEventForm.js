@@ -66,6 +66,7 @@ import {
 } from "../../utils/timestamps";
 import { COMMON_US_TIMEZONES } from "../../utils/timezones";
 import {
+  getEventPaymentTotal,
   getRecommendedBartenderCount,
   getRequiredBartenderCount,
 } from "../../utils/eventSummary";
@@ -1306,6 +1307,9 @@ const DetailedEventForm = ({ event, readOnly = true, onClose, onSaved, initialSt
   const discountedTotal = overrideEnabled
     ? Number(overrideAmount) || 0
     : Math.max(0, computedTotal + billingAdjustment);
+  // A persisted invoice already includes its saved coupon/adjustment. Payment
+  // status must not subtract that adjustment a second time in the UI preview.
+  const paymentLedgerTotal = getEventPaymentTotal(event, discountedTotal);
 
   // deposit (reuses your timing rule), now based on possibly-overridden total
   const depositDue =
@@ -1423,10 +1427,10 @@ const DetailedEventForm = ({ event, readOnly = true, onClose, onSaved, initialSt
     : 0;
   const remainingBalance = eventCanceled
     ? 0
-    : Math.max(discountedTotal - amountPaid, 0);
+    : Math.max(paymentLedgerTotal - amountPaid, 0);
   const overpaymentCredit = eventCanceled
     ? Math.max(amountPaid - cancellationRetained, 0)
-    : Math.max(amountPaid - discountedTotal, 0);
+    : Math.max(amountPaid - paymentLedgerTotal, 0);
   const creditRefundPayment = activePayments.find(
     (payment) =>
       !String(payment?._id || "").startsWith("summary-") &&
@@ -1471,7 +1475,7 @@ const DetailedEventForm = ({ event, readOnly = true, onClose, onSaved, initialSt
       : "default";
   const paymentPolicy = getEventPaymentPolicyView(
     { ...event, startAt: form.startAt || event?.startAt },
-    { total: discountedTotal, paid: amountPaid }
+    { total: paymentLedgerTotal, paid: amountPaid }
   );
 
   const resolvePaymentPolicy = async (action) => {
@@ -4499,7 +4503,7 @@ We wanted to confirm the details you entered and ask a few quick questions so we
                 paymentStatus={paymentStatus}
                 paymentChipColor={paymentChipColor}
                 amountPaid={amountPaid}
-                discountedTotal={discountedTotal}
+                discountedTotal={paymentLedgerTotal}
                 overpaymentCredit={overpaymentCredit}
                 paymentsLoading={paymentsLoading}
                 paymentRequest={paymentRequest}
@@ -4977,8 +4981,11 @@ We wanted to confirm the details you entered and ask a few quick questions so we
                           )}
                         />
                         <Row
-                          label="Receipt Proof"
-                          value={form.procurementReceiptProof || "Not added"}
+                          label="Procurement Purchase Receipt"
+                          value={
+                            form.procurementReceiptProof ||
+                            "No purchase receipt uploaded"
+                          }
                         />
                         {form.procurementReceiptNotes ? (
                           <Row
@@ -5005,7 +5012,7 @@ We wanted to confirm the details you entered and ask a few quick questions so we
                 <Stack item xs={12}>
                   <Row
                     label="Total (after discounts)"
-                    value={fmtMoney(discountedTotal)}
+                    value={fmtMoney(paymentLedgerTotal)}
                   />
                 </Stack>
               </Stack>
