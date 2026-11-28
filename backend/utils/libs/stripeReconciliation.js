@@ -46,27 +46,18 @@ async function stripeFeeSnapshot(stripe, intent) {
   }
 }
 
-export async function reconcileSucceededIntent({
-  stripe,
+export function buildStripeSettlementUpdate({
   intent,
+  eventId,
+  paymentRequest,
+  fees,
   checkoutSessionId,
   webhookEventId,
-  expectedEventId,
-  actor,
-  deliverReceipt = true,
 }) {
-  if (intent.status !== "succeeded") throw new Error("Stripe intent not settled.");
-  if (String(intent.currency).toLowerCase() !== "usd" || !Number.isSafeInteger(intent.amount_received) || intent.amount_received <= 0) {
-    throw new Error("Invalid Stripe settlement.");
-  }
-  const { eventId, paymentRequest } = await resolveStripeAssociation(intent, { expectedEventId });
-  const fees = await stripeFeeSnapshot(stripe, intent);
-  const update = {
+  return {
     $setOnInsert: {
       event: eventId,
       ...(paymentRequest ? { paymentRequest: paymentRequest._id } : {}),
-      amount: intent.amount_received / 100,
-      amountCents: intent.amount_received,
       method: "stripe",
       reference: fees.chargeId || intent.id,
       receivedAt: new Date((intent.created || Math.floor(Date.now() / 1000)) * 1000),
@@ -85,6 +76,26 @@ export async function reconcileSucceededIntent({
     },
     ...(webhookEventId ? { $addToSet: { "stripe.webhookEventIds": webhookEventId } } : {}),
   };
+}
+
+export async function reconcileSucceededIntent({
+  stripe,
+  intent,
+  checkoutSessionId,
+  webhookEventId,
+  expectedEventId,
+  actor,
+  deliverReceipt = true,
+}) {
+  if (intent.status !== "succeeded") throw new Error("Stripe intent not settled.");
+  if (String(intent.currency).toLowerCase() !== "usd" || !Number.isSafeInteger(intent.amount_received) || intent.amount_received <= 0) {
+    throw new Error("Invalid Stripe settlement.");
+  }
+  const { eventId, paymentRequest } = await resolveStripeAssociation(intent, { expectedEventId });
+  const fees = await stripeFeeSnapshot(stripe, intent);
+  const update = buildStripeSettlementUpdate({
+    intent, eventId, paymentRequest, fees, checkoutSessionId, webhookEventId,
+  });
   const payment = await Payment.findOneAndUpdate(
     { "stripe.paymentIntentId": intent.id }, update, { upsert: true, new: true, setDefaultsOnInsert: true }
   );
