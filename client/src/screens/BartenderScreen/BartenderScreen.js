@@ -2934,9 +2934,18 @@ function ScheduleTab({ myAssignments = [] }) {
 
 function EarningsTab({ myAssignments = [], loggedInUser }) {
   const dispatch = useDispatch();
+  const location = useLocation();
   const payoutLinks = loggedInUser?.bartenderProfile?.payoutLinks || {};
   const [payouts, setPayouts] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [connectStatus, setConnectStatus] = useState({
+    status: "not_started",
+    detailsSubmitted: false,
+    payoutsEnabled: false,
+    requirementsDue: [],
+  });
+  const [loadingConnect, setLoadingConnect] = useState(true);
+  const [openingConnect, setOpeningConnect] = useState(false);
   const [savingLinks, setSavingLinks] = useState(false);
   const [range, setRange] = useState("week");
   const [customStart, setCustomStart] = useState("");
@@ -2988,6 +2997,62 @@ function EarningsTab({ myAssignments = [], loggedInUser }) {
   useEffect(() => {
     loadPayouts();
   }, []);
+
+  const loadConnectStatus = useCallback(async () => {
+    setLoadingConnect(true);
+    try {
+      const res = await api.get("/users/me/bartender/stripe-connect/status");
+      setConnectStatus(res.data?.data || {});
+      const returnState = new URLSearchParams(location.search).get(
+        "stripe_connect"
+      );
+      if (returnState === "return") {
+        setAlert({
+          severity: res.data?.data?.payoutsEnabled ? "success" : "info",
+          message: res.data?.data?.payoutsEnabled
+            ? "Stripe payout setup is complete."
+            : "Stripe received your information. Complete any remaining requirements shown below.",
+        });
+      }
+    } catch (err) {
+      setAlert({
+        severity: "error",
+        message:
+          err?.response?.data?.message ||
+          "Failed to load Stripe payout setup status.",
+      });
+    } finally {
+      setLoadingConnect(false);
+    }
+  }, [location.search]);
+
+  useEffect(() => {
+    loadConnectStatus();
+  }, [loadConnectStatus]);
+
+  const openStripeConnect = async (destination) => {
+    setOpeningConnect(true);
+    setAlert(null);
+    try {
+      const endpoint =
+        destination === "dashboard"
+          ? "/users/me/bartender/stripe-connect/dashboard-link"
+          : "/users/me/bartender/stripe-connect/onboarding-link";
+      const res = await api.post(endpoint);
+      const url = res.data?.data?.url;
+      if (!url) throw new Error("Stripe did not return a secure setup link.");
+      window.location.assign(url);
+    } catch (err) {
+      setAlert({
+        severity: "error",
+        message:
+          err?.response?.data?.message ||
+          err.message ||
+          "Unable to open Stripe payout setup.",
+      });
+      setOpeningConnect(false);
+    }
+  };
 
   const payoutByAssignmentId = useMemo(() => {
     const map = {};
@@ -3254,10 +3319,77 @@ function EarningsTab({ myAssignments = [], loggedInUser }) {
       </Stack>
 
       <Paper variant="outlined" sx={{ p: 2 }}>
+        <Stack
+          direction={{ xs: "column", sm: "row" }}
+          spacing={2}
+          alignItems={{ xs: "stretch", sm: "center" }}
+          justifyContent="space-between"
+        >
+          <Box>
+            <Stack direction="row" spacing={1} alignItems="center">
+              <AccountBalanceWallet sx={{ color: "var(--primary-color)" }} />
+              <Typography variant="subtitle1" fontWeight={700}>
+                Stripe payouts
+              </Typography>
+              {!loadingConnect && (
+                <Chip
+                  size="small"
+                  color={connectStatus.payoutsEnabled ? "success" : "default"}
+                  label={
+                    connectStatus.payoutsEnabled
+                      ? "Ready"
+                      : connectStatus.status === "not_started"
+                        ? "Not set up"
+                        : connectStatus.status === "restricted"
+                          ? "Action required"
+                          : "Pending"
+                  }
+                />
+              )}
+            </Stack>
+            <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+              Add a bank account for standard payouts or an eligible debit card
+              for Instant Payouts. Your financial details are collected and
+              stored securely by Stripe.
+            </Typography>
+            {!!connectStatus.requirementsDue?.length && (
+              <Typography variant="body2" color="warning.main" sx={{ mt: 0.5 }}>
+                Stripe needs additional information before payouts can be enabled.
+              </Typography>
+            )}
+          </Box>
+          <Stack direction={{ xs: "column", sm: "row" }} spacing={1}>
+            {loadingConnect ? (
+              <CircularProgress size={24} />
+            ) : (
+              <>
+                <Button
+                  variant="contained"
+                  disabled={openingConnect}
+                  onClick={() =>
+                    openStripeConnect(
+                      connectStatus.payoutsEnabled ? "dashboard" : "onboarding"
+                    )
+                  }
+                  sx={{ backgroundColor: "var(--primary-color)" }}
+                >
+                  {connectStatus.status === "not_started"
+                    ? "Set Up Payouts"
+                    : connectStatus.payoutsEnabled
+                      ? "Manage Payouts"
+                      : "Continue Setup"}
+                </Button>
+              </>
+            )}
+          </Stack>
+        </Stack>
+      </Paper>
+
+      <Paper variant="outlined" sx={{ p: 2 }}>
         <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 2 }}>
           <AccountBalanceWallet sx={{ color: "var(--primary-color)" }} />
           <Typography variant="subtitle1" fontWeight={700}>
-            Payout Links
+            Other Payout Links
           </Typography>
         </Stack>
         <Stack spacing={1.5}>

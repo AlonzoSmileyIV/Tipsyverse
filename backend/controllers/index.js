@@ -35,6 +35,7 @@ import supportTicketCtrl from "./libs/supportticket.ctrl.js";
 import attendanceCtrl from "./libs/attendance.ctrl.js";
 import rewardCtrl from "./libs/reward.ctrl.js";
 import promoCodeCtrl from "./libs/promocode.ctrl.js";
+import stripeConnectCtrl from "./libs/stripeConnect.ctrl.js";
 
 
 export {
@@ -71,5 +72,6 @@ export {
     supportTicketCtrl,
     attendanceCtrl,
     rewardCtrl,
-    promoCodeCtrl
+    promoCodeCtrl,
+    stripeConnectCtrl
 };

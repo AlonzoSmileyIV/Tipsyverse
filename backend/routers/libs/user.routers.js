@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { userCtrl } from "../../controllers/index.js";
+import { stripeConnectCtrl, userCtrl } from "../../controllers/index.js";
 import { uploadImage } from "../../utils/index.js";
 import {
   auth,
@@ -67,6 +67,21 @@ userRouter.patch("/me/licenses/:licenseId", auth, uploadComplianceDocument.singl
 // Bartender: get current location
 userRouter.patch("/me/bartender/location", auth, userCtrl.updateCurrentLocation);
 userRouter.patch("/me/bartender/payout-links", auth, userCtrl.updateMyPayoutLinks);
+userRouter.get(
+  "/me/bartender/stripe-connect/status",
+  auth,
+  stripeConnectCtrl.getStatus
+);
+userRouter.post(
+  "/me/bartender/stripe-connect/onboarding-link",
+  auth,
+  stripeConnectCtrl.createOnboardingLink
+);
+userRouter.post(
+  "/me/bartender/stripe-connect/dashboard-link",
+  auth,
+  stripeConnectCtrl.createDashboardLink
+);
 userRouter.patch("/me/bartender/contact-info", auth, userCtrl.updateMyBartenderContactInfo);
 
 // Bartender: delete own license
