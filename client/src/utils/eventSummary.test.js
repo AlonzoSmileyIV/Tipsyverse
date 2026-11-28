@@ -29,6 +29,21 @@ describe("eventSummary", () => {
     ).toBe(600);
   });
 
+  it("does not subtract a persisted coupon twice through a lower UI fallback", () => {
+    expect(
+      getEventPaymentTotal(
+        {
+          payment: {
+            total: 329.06,
+            couponCode: "FAMILY25",
+            couponDiscount: 109.69,
+          },
+        },
+        219.37
+      )
+    ).toBe(329.06);
+  });
+
   it("uses the larger staffing requirement during legacy mismatches", () => {
     expect(
       getRequiredBartenderCount({
