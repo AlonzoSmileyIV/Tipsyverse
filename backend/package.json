@@ -46,7 +46,7 @@
     "pdfkit": "^0.17.2",
     "prerender-node": "^3.8.3",
     "resend": "^6.37.0",
-    "socket.io": "^4.8.3",
+    "socket.io": "^4.8.4",
     "stripe": "^20.0.0",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
     "zod": "^4.4.3"
@@ -55,5 +55,10 @@
     "cross-env": "^10.1.0",
     "nodemon": "^3.1.7",
     "supertest": "^7.2.2"
+  },
+  "overrides": {
+    "engine.io": "6.6.13",
+    "socket.io-adapter": "2.5.9",
+    "ws": "8.23.1"
   }
 }
