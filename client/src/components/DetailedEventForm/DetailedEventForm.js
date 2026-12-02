@@ -1342,6 +1342,9 @@ const DetailedEventForm = ({ event, readOnly = true, onClose, onSaved, initialSt
   const [paymentActionReason, setPaymentActionReason] = useState("");
   const [paymentActionAmount, setPaymentActionAmount] = useState("");
   const [paymentActionSaving, setPaymentActionSaving] = useState(false);
+  const [manualVerificationPayment, setManualVerificationPayment] = useState(null);
+  const [manualVerificationPassword, setManualVerificationPassword] = useState("");
+  const [manualVerificationSaving, setManualVerificationSaving] = useState(false);
   const [creditRefundAmount, setCreditRefundAmount] = useState("");
   const [creditRefundMethod, setCreditRefundMethod] = useState("");
   const [creditRefundSaving, setCreditRefundSaving] = useState(false);
@@ -1356,6 +1359,8 @@ const DetailedEventForm = ({ event, readOnly = true, onClose, onSaved, initialSt
     amount: "",
     method: paymentProvider || "paypal",
     reference: "",
+    checkNumber: "",
+    password: "",
     receivedAt: new Date().toISOString().slice(0, 10),
     notes: "",
   });
@@ -2754,6 +2759,8 @@ const DetailedEventForm = ({ event, readOnly = true, onClose, onSaved, initialSt
         amount: Number(paymentForm.amount),
         method: paymentForm.method,
         reference: paymentForm.reference,
+        checkNumber: paymentForm.checkNumber,
+        password: paymentForm.password,
         receivedAt: paymentForm.receivedAt,
         notes: paymentForm.notes,
       };
@@ -2761,7 +2768,7 @@ const DetailedEventForm = ({ event, readOnly = true, onClose, onSaved, initialSt
       const res = await api.post("/payments", payload);
 
       setPayments((prev) => [...prev, res.data.data]);
-      if (paymentRequest?._id) {
+      if (paymentRequest?._id && res.data.data.status === "recorded") {
         setPaymentRequests((prev) =>
           prev.map((request) =>
             request._id === paymentRequest._id
@@ -2773,13 +2780,45 @@ const DetailedEventForm = ({ event, readOnly = true, onClose, onSaved, initialSt
       }
 
       setCollectPaymentOpen(false);
+      setPaymentForm((current) => ({ ...current, password: "" }));
       setAlertType("success");
-      setAlertMsg("Payment recorded successfully.");
+      setAlertMsg(
+        res.data.data.status === "pending_verification"
+          ? "Payment submitted. A different staff member must verify it before it counts as paid."
+          : "Payment recorded successfully."
+      );
       setAlertOpen(true);
     } catch (err) {
       setAlertType("error");
       setAlertMsg(err?.response?.data?.message || "Failed to record payment.");
       setAlertOpen(true);
+    }
+  };
+
+  const handleVerifyManualPayment = async () => {
+    if (!manualVerificationPayment?._id || !manualVerificationPassword) return;
+    setManualVerificationSaving(true);
+    try {
+      const res = await api.post(
+        `/payments/${manualVerificationPayment._id}/verify-manual`,
+        { password: manualVerificationPassword }
+      );
+      setPayments((current) =>
+        current.map((payment) =>
+          payment._id === manualVerificationPayment._id ? res.data.data : payment
+        )
+      );
+      setManualVerificationPayment(null);
+      setManualVerificationPassword("");
+      setAlertType("success");
+      setAlertMsg("Manual payment independently verified and added to the event ledger.");
+      setAlertOpen(true);
+    } catch (error) {
+      setAlertType("error");
+      setAlertMsg(error?.response?.data?.message || "Could not verify the payment.");
+      setAlertOpen(true);
+    } finally {
+      setManualVerificationSaving(false);
     }
   };
 
@@ -4600,7 +4639,15 @@ We wanted to confirm the details you entered and ask a few quick questions so we
                 <MenuItem value="cashapp">Cash App</MenuItem>
                 <MenuItem value="square">Square</MenuItem>
                 <MenuItem value="zelle">Zelle</MenuItem>
+                <MenuItem value="cash">Cash</MenuItem>
+                <MenuItem value="check">Check</MenuItem>
               </TextField>
+
+              {["cash", "check"].includes(paymentProvider) && (
+                <Alert severity="info" sx={{ mb: 2 }}>
+                  Record the payment received below. It will not count toward the event balance until a different staff member independently verifies it.
+                </Alert>
+              )}
 
               {paymentProvider === "stripe" && (
                 <>
@@ -4786,7 +4833,7 @@ We wanted to confirm the details you entered and ask a few quick questions so we
                   }
                 />
 
-                {paymentProvider !== "stripe" && (
+                {paymentProvider !== "stripe" && !["cash", "check"].includes(paymentProvider) && (
                 <Stack direction={{ xs: "column", sm: "row" }} spacing={1}>
                   <TextField
                     fullWidth
@@ -4809,7 +4856,7 @@ We wanted to confirm the details you entered and ask a few quick questions so we
                 )}
 
                 <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
-                  <Tooltip
+                  {!["cash", "check"].includes(paymentProvider) && <Tooltip
                     title={
                       paymentRequestInvalid
                         ? paymentRequestHelperText
@@ -4830,11 +4877,11 @@ We wanted to confirm the details you entered and ask a few quick questions so we
                           : "Send Invoice"}
                       </Button>
                     </span>
-                  </Tooltip>
+                  </Tooltip>}
 
                   {paymentProvider !== "stripe" && <Tooltip
                     title={
-                      !paymentRequest
+                      !paymentRequest && !["cash", "check"].includes(paymentProvider)
                         ? "Send an invoice first so this payment can be connected to a request."
                         : "Record a payment against this event."
                     }
@@ -4842,7 +4889,7 @@ We wanted to confirm the details you entered and ask a few quick questions so we
                     <span>
                       <Button
                         variant="outlined"
-                        disabled={paymentsLoading || !paymentRequest}
+                        disabled={paymentsLoading || (!["cash", "check"].includes(paymentProvider) && !paymentRequest)}
                         onClick={() => {
                           setPaymentForm((p) => ({
                             ...p,
@@ -4879,6 +4926,10 @@ We wanted to confirm the details you entered and ask a few quick questions so we
                 formatMoney={fmtMoney}
                 formatDate={(value) => moment(value).format("MMM D, YYYY")}
                 onPaymentAction={openPaymentAction}
+                onVerifyManualPayment={(payment) => {
+                  setManualVerificationPassword("");
+                  setManualVerificationPayment(payment);
+                }}
               />
             </Paper>
           </Grid>
@@ -5920,7 +5971,10 @@ We wanted to confirm the details you entered and ask a few quick questions so we
       {/* Collect Payment Dialog */}
       <Dialog
         open={collectPaymentOpen}
-        onClose={() => setCollectPaymentOpen(false)}
+        onClose={() => {
+          setCollectPaymentOpen(false);
+          setPaymentForm((current) => ({ ...current, password: "" }));
+        }}
         fullWidth
         maxWidth="sm"
       >
@@ -5979,12 +6033,43 @@ We wanted to confirm the details you entered and ask a few quick questions so we
 
             <TextField
               fullWidth
-              label="Reference / Transaction ID"
+              label={paymentForm.method === "check" ? "Reference / Memo (optional)" : "Reference / Transaction ID"}
               value={paymentForm.reference}
               onChange={(e) =>
                 setPaymentForm((p) => ({ ...p, reference: e.target.value }))
               }
             />
+
+            {paymentForm.method === "check" && (
+              <TextField
+                fullWidth
+                required
+                label="Check Number"
+                value={paymentForm.checkNumber}
+                onChange={(e) =>
+                  setPaymentForm((p) => ({ ...p, checkNumber: e.target.value }))
+                }
+              />
+            )}
+
+            {["cash", "check"].includes(paymentForm.method) && (
+              <>
+                <Alert severity="warning">
+                  Your password confirms you received this payment. A different staff member must verify it before the event is marked paid.
+                </Alert>
+                <TextField
+                  fullWidth
+                  required
+                  type="password"
+                  autoComplete="current-password"
+                  label="Your Password"
+                  value={paymentForm.password}
+                  onChange={(e) =>
+                    setPaymentForm((p) => ({ ...p, password: e.target.value }))
+                  }
+                />
+              </>
+            )}
 
             <TextField
               fullWidth
@@ -6011,7 +6096,10 @@ We wanted to confirm the details you entered and ask a few quick questions so we
         </DialogContent>
 
         <DialogActions>
-          <Button onClick={() => setCollectPaymentOpen(false)}>Cancel</Button>
+          <Button onClick={() => {
+            setCollectPaymentOpen(false);
+            setPaymentForm((current) => ({ ...current, password: "" }));
+          }}>Cancel</Button>
 
           <Tooltip
             title={
@@ -6024,13 +6112,67 @@ We wanted to confirm the details you entered and ask a few quick questions so we
               <Button
                 variant="contained"
                 sx={{ backgroundColor: "var(--primary-color)" }}
-                disabled={collectPaymentAmountInvalid}
+                disabled={
+                  collectPaymentAmountInvalid ||
+                  (["cash", "check"].includes(paymentForm.method) && !paymentForm.password) ||
+                  (paymentForm.method === "check" && !paymentForm.checkNumber.trim())
+                }
                 onClick={handleRecordPayment}
               >
                 Record Payment
               </Button>
             </span>
           </Tooltip>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog
+        open={Boolean(manualVerificationPayment)}
+        onClose={() => {
+          if (!manualVerificationSaving) {
+            setManualVerificationPayment(null);
+            setManualVerificationPassword("");
+          }
+        }}
+        maxWidth="sm"
+        fullWidth
+      >
+        <DialogTitle>Verify Manual Payment</DialogTitle>
+        <DialogContent>
+          <Stack spacing={2} sx={{ mt: 1 }}>
+            <Alert severity="info">
+              Confirm that you independently checked the {manualVerificationPayment?.method} and amount of {fmtMoney(manualVerificationPayment?.amount)}. You cannot verify a payment you submitted.
+            </Alert>
+            {manualVerificationPayment?.manualVerification?.checkNumber && (
+              <Typography>
+                Check number: <strong>{manualVerificationPayment.manualVerification.checkNumber}</strong>
+              </Typography>
+            )}
+            <TextField
+              fullWidth
+              required
+              type="password"
+              autoComplete="current-password"
+              label="Your Password"
+              value={manualVerificationPassword}
+              onChange={(event) => setManualVerificationPassword(event.target.value)}
+            />
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button disabled={manualVerificationSaving} onClick={() => {
+            setManualVerificationPayment(null);
+            setManualVerificationPassword("");
+          }}>
+            Cancel
+          </Button>
+          <Button
+            variant="contained"
+            disabled={manualVerificationSaving || !manualVerificationPassword}
+            onClick={handleVerifyManualPayment}
+          >
+            {manualVerificationSaving ? "Verifying…" : "Verify Payment"}
+          </Button>
         </DialogActions>
       </Dialog>
 

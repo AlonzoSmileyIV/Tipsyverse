@@ -32,6 +32,7 @@ paymentRouter.get("/:id", auth, paymentCtrl.viewPaymentById);
 
 // UPDATE
 paymentRouter.patch("/:id", auth, paymentCtrl.updatePayment);
+paymentRouter.post("/:id/verify-manual", auth, paymentDedupe, paymentCtrl.verifyManualPayment);
 paymentRouter.patch("/:id/void", auth, paymentCtrl.voidPayment);
 paymentRouter.patch("/:id/refund", auth, paymentCtrl.refundPayment);
 

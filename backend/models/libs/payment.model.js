@@ -22,8 +22,16 @@ const PaymentSchema = new mongoose.Schema(
 
     status: {
       type: String,
-      enum: ["processing", "requires_action", "recorded", "failed", "voided", "refunded"],
+      enum: ["processing", "requires_action", "pending_verification", "recorded", "failed", "voided", "refunded"],
       default: "recorded",
+    },
+    manualVerification: {
+      required: { type: Boolean, default: false },
+      checkNumber: { type: String, trim: true, maxlength: 64 },
+      submittedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+      submittedAt: Date,
+      verifiedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+      verifiedAt: Date,
     },
     failureCode: { type: String, trim: true },
     failureMessage: { type: String, trim: true },

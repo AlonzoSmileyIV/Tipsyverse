@@ -290,13 +290,14 @@ export function RecordedPaymentsList({
   formatMoney,
   formatDate,
   onPaymentAction,
+  onVerifyManualPayment,
 }) {
   if (!payments.length) return null;
 
   return (
     <Box>
       <Typography variant="subtitle2" sx={{ mb: 1 }}>
-        Recorded Payments
+        Payment Activity
       </Typography>
       <Stack spacing={1}>
         {payments.map((payment) => {
@@ -304,6 +305,7 @@ export function RecordedPaymentsList({
           const refundedAmount = Number(payment.refundedAmount) || 0;
           const netAmount = Math.max(0, (Number(payment.amount) || 0) - refundedAmount);
           const isReversible = !["voided", "refunded"].includes(status);
+          const isPendingManual = status === "pending_verification";
           return (
             <Paper
               key={payment._id || payment.createdAt}
@@ -336,6 +338,16 @@ export function RecordedPaymentsList({
                     {[payment.method, payment.reference].filter(Boolean).join(" • ") ||
                       "No reference"}
                   </Typography>
+                  {payment.manualVerification?.checkNumber && (
+                    <Typography variant="caption" color="text.secondary" display="block">
+                      Check #{payment.manualVerification.checkNumber}
+                    </Typography>
+                  )}
+                  {isPendingManual && (
+                    <Typography variant="caption" color="warning.main" display="block">
+                      Awaiting verification by a second staff member
+                    </Typography>
+                  )}
                   {refundedAmount > 0 && (
                     <Typography variant="caption" color="warning.main" display="block">
                       {formatMoney(payment.amount)} received • {formatMoney(refundedAmount)} refunded
@@ -349,10 +361,19 @@ export function RecordedPaymentsList({
                 </Box>
 
                 <Stack direction="row" spacing={1}>
+                  {isPendingManual && (
+                    <Button
+                      size="small"
+                      variant="contained"
+                      onClick={() => onVerifyManualPayment?.(payment)}
+                    >
+                      Verify
+                    </Button>
+                  )}
                   <Button
                     size="small"
                     variant="outlined"
-                    disabled={!isReversible}
+                    disabled={!isReversible || isPendingManual}
                     onClick={() => onPaymentAction(payment, "void")}
                   >
                     Void
@@ -361,7 +382,7 @@ export function RecordedPaymentsList({
                     size="small"
                     variant="outlined"
                     color="warning"
-                    disabled={!isReversible}
+                    disabled={!isReversible || isPendingManual}
                     onClick={() => onPaymentAction(payment, "refund")}
                   >
                     Refund

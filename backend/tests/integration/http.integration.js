@@ -3,6 +3,7 @@ import test, { after, before } from "node:test";
 import mongoose from "mongoose";
 import request from "supertest";
 import jwt from "jsonwebtoken";
+import bcrypt from "bcrypt";
 
 const mongoUri = process.env.TEST_MONGO_URI;
 if (!mongoUri || !new URL(mongoUri).pathname.includes("tipsyverse_integration")) {
@@ -53,13 +54,15 @@ const tokenFor = (user) =>
 let owner;
 let unrelatedCustomer;
 let employee;
+let verifyingEmployee;
 let event;
 let paymentRequest;
 let recordedPaymentId;
 
 before(async () => {
   await mongoose.connect(mongoUri);
-  [owner, unrelatedCustomer, employee] = await UserModel.create([
+  const staffPasswordHash = await bcrypt.hash("IntegrationPass123!", 4);
+  [owner, unrelatedCustomer, employee, verifyingEmployee] = await UserModel.create([
     {
       username: "integration.owner",
       email: "owner.integration@example.com",
@@ -78,7 +81,14 @@ before(async () => {
       username: "integration.employee",
       email: "employee.integration@example.com",
       fullName: "Integration Employee",
-      passwordHash: "not-used-in-this-test",
+      passwordHash: staffPasswordHash,
+      role: "employee",
+    },
+    {
+      username: "integration.verifier",
+      email: "verifier.integration@example.com",
+      fullName: "Integration Verifier",
+      passwordHash: staffPasswordHash,
       role: "employee",
     },
   ]);
@@ -448,7 +458,7 @@ test("an unrelated customer cannot cancel another customer's event", async () =>
   assert.equal(unchanged.canceledAt, null);
 });
 
-test("only staff can record a payment and the event balance synchronizes", async () => {
+test("cash payments require password attestation and independent staff verification", async () => {
   await request(app)
     .post("/api/v1/payments")
     .set("Authorization", `Bearer ${tokenFor(owner)}`)
@@ -464,10 +474,33 @@ test("only staff can record a payment and the event balance synchronizes", async
       amount: 200,
       method: "cash",
       reference: "integration-payment",
+      password: "IntegrationPass123!",
     })
     .expect(201);
 
   recordedPaymentId = response.body.data._id;
+  assert.equal(response.body.data.status, "pending_verification");
+  await request(app)
+    .post(`/api/v1/payments/${recordedPaymentId}/verify-manual`)
+    .set("Authorization", `Bearer ${tokenFor(employee)}`)
+    .send({ password: "IntegrationPass123!" })
+    .expect(409);
+
+  const beforeVerification = await EventModel.findById(event._id).lean();
+  assert.equal(beforeVerification.payment.paidTotal, 0);
+  assert.equal(beforeVerification.payment.balance, 500);
+
+  const verified = await request(app)
+    .post(`/api/v1/payments/${recordedPaymentId}/verify-manual`)
+    .set("Authorization", `Bearer ${tokenFor(verifyingEmployee)}`)
+    .send({ password: "IntegrationPass123!" })
+    .expect(200);
+  assert.equal(verified.body.data.status, "recorded");
+  assert.equal(
+    verified.body.data.manualVerification.verifiedBy._id,
+    String(verifyingEmployee._id)
+  );
+
   const synchronized = await EventModel.findById(event._id).lean();
   assert.equal(synchronized.payment.total, 500);
   assert.equal(synchronized.payment.grossPaidTotal, 200);
@@ -509,7 +542,7 @@ test("overpayments are rejected without changing the payment ledger", async () =
   await request(app)
     .post("/api/v1/payments")
     .set("Authorization", `Bearer ${tokenFor(employee)}`)
-    .send({ event: event._id, amount: 351, method: "cash" })
+    .send({ event: event._id, amount: 351, method: "paypal" })
     .expect(400);
 
   assert.equal(
@@ -533,7 +566,7 @@ test("concurrent payments cannot consume the same remaining balance", async () =
     request(app)
       .post("/api/v1/payments")
       .set("Authorization", `Bearer ${tokenFor(employee)}`)
-      .send({ event: concurrentEvent._id, amount: 60, method: "cash", reference });
+      .send({ event: concurrentEvent._id, amount: 60, method: "paypal", reference });
 
   const responses = await Promise.all([makePayment("race-a"), makePayment("race-b")]);
   assert.deepEqual(responses.map(({ status }) => status).sort(), [201, 409]);

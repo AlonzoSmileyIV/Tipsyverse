@@ -8,6 +8,7 @@ import {
 import { actorFromReq, applyCouponToTotal, computeEventTotals, lookupCoupon, shallowDiff } from "../../utils/index.js";
 import Stripe from "stripe";
 import mongoose from "mongoose";
+import bcrypt from "bcrypt";
 import { syncEventPaymentPolicy } from "../../utils/libs/syncEventPaymentPolicy.js";
 import { getEventPaymentTotal } from "../../utils/libs/eventSummary.js";
 import { logger } from "../../utils/libs/logger.js";
@@ -80,6 +81,8 @@ const populatePayment = (query) =>
     )
     .populate("paymentRequest")
     .populate("collectedBy", "fullName email role")
+    .populate("manualVerification.submittedBy", "fullName email role")
+    .populate("manualVerification.verifiedBy", "fullName email role")
     .populate("voidedBy", "fullName email role")
     .populate("editedBy", "fullName email role");
 
@@ -548,7 +551,8 @@ const paymentCtrl = {
         reference,
         notes,
         receivedAt,
-        status = "recorded",
+        password,
+        checkNumber,
       } = req.body;
 
       if (!event || amount == null || !method) {
@@ -563,6 +567,23 @@ const paymentCtrl = {
       if (!Number.isFinite(paymentAmount) || paymentAmount <= 0) {
         return res.status(400).json({ message: "Payment amount must be greater than $0.00." });
       }
+      const isManualPayment = ["cash", "check"].includes(method);
+      if (isManualPayment) {
+        if (!password) {
+          return res.status(400).json({ message: "Enter your password to attest that the payment was received." });
+        }
+        if (method === "check" && !String(checkNumber || "").trim()) {
+          return res.status(400).json({ message: "Check number is required for check payments." });
+        }
+        if (method === "check" && String(checkNumber).trim().length > 64) {
+          return res.status(400).json({ message: "Check number must be 64 characters or fewer." });
+        }
+        const submittingUser = await User.findById(req.user.id).select("+passwordHash");
+        if (!submittingUser?.passwordHash || !(await bcrypt.compare(password, submittingUser.passwordHash))) {
+          return res.status(401).json({ message: "Password verification failed." });
+        }
+      }
+      const status = isManualPayment ? "pending_verification" : "recorded";
 
       const eventDoc = await Event.findById(event)
         .select("_id status payment pricing billingOverride")
@@ -616,7 +637,7 @@ const paymentCtrl = {
         }
       }
 
-      if (status === "recorded") {
+      {
         const paidRows = await Payment.aggregate([
           { $match: paidPaymentMatch },
           {
@@ -653,9 +674,12 @@ const paymentCtrl = {
         }
       }
 
+      // Manual receipts do not affect the event ledger until a second staff
+      // member independently verifies them.
+      let ledgerClaim = null;
       // Claim this ledger revision before inserting. Concurrent collections
       // that evaluated the same balance cannot both succeed.
-      const ledgerClaim = await Event.updateOne(
+      if (!isManualPayment) ledgerClaim = await Event.updateOne(
         {
           _id: eventDoc._id,
           status: { $nin: ["canceled", "completed", "closed"] },
@@ -674,7 +698,7 @@ const paymentCtrl = {
           },
         }
       );
-      if (ledgerClaim.modifiedCount !== 1) {
+      if (!isManualPayment && ledgerClaim.modifiedCount !== 1) {
         return res.status(409).json({
           message: "Event billing changed while this payment was being recorded. Reload and try again.",
         });
@@ -692,11 +716,19 @@ const paymentCtrl = {
           receivedAt: receivedAt || new Date(),
           collectedBy: req.user.id,
           status,
+          manualVerification: isManualPayment
+            ? {
+                required: true,
+                checkNumber: method === "check" ? String(checkNumber).trim() : undefined,
+                submittedBy: req.user.id,
+                submittedAt: new Date(),
+              }
+            : undefined,
         });
       } catch (error) {
         // Release the short-lived balance reservation if ledger insertion
         // fails. The version remains monotonic so stale writers still fail.
-        await Event.updateOne(
+        if (!isManualPayment) await Event.updateOne(
           { _id: eventDoc._id },
           {
             $inc: {
@@ -707,7 +739,7 @@ const paymentCtrl = {
         ).catch(() => {});
         throw error;
       }
-      await syncEventPaymentPolicy(event);
+      if (!isManualPayment) await syncEventPaymentPolicy(event);
 
       if (paymentRequest && status === "recorded") {
         const requestPaid = await netRecordedPayments(eventDoc._id, { paymentRequest });
@@ -720,7 +752,9 @@ const paymentCtrl = {
         action: "create",
         target: { model: "Payment", id: doc._id },
         actor: actorFromReq(req),
-        summary: `Recorded ${method} payment`,
+        summary: isManualPayment
+          ? `Submitted ${method} payment for independent verification`
+          : `Recorded ${method} payment`,
         nextSnapshot: doc.toObject(),
         request: {
           ip: req.ip,
@@ -731,6 +765,109 @@ const paymentCtrl = {
 
       const fresh = await populatePayment(Payment.findById(doc._id)).lean();
       return res.status(201).json({ data: fresh });
+    } catch (err) {
+      return res.status(err.statusCode || 400).json({ message: err.message });
+    }
+  },
+
+  verifyManualPayment: async (req, res) => {
+    try {
+      if (!isStaff(req.user)) return res.status(403).json({ message: "Not allowed" });
+      if (!req.body?.password) {
+        return res.status(400).json({ message: "Enter your password to verify this payment." });
+      }
+      const verifier = await User.findById(req.user.id).select("+passwordHash");
+      if (!verifier?.passwordHash || !(await bcrypt.compare(req.body.password, verifier.passwordHash))) {
+        return res.status(401).json({ message: "Password verification failed." });
+      }
+
+      const pending = await Payment.findOne({
+        _id: req.params.id,
+        method: { $in: ["cash", "check"] },
+        status: "pending_verification",
+      }).lean();
+      if (!pending) return res.status(404).json({ message: "Pending manual payment not found." });
+      if (String(pending.manualVerification?.submittedBy || pending.collectedBy) === String(req.user.id)) {
+        return res.status(409).json({ message: "A different staff member must verify this payment." });
+      }
+
+      const eventDoc = await Event.findById(pending.event).select("_id status payment").lean();
+      if (!eventDoc) return res.status(404).json({ message: "Event not found." });
+      assertCollectibleEvent(eventDoc);
+      if ((Number(eventDoc.payment?.balance) || 0) + 0.001 < Number(pending.amount)) {
+        return res.status(409).json({ message: "The event balance is now lower than this payment. Review the ledger before verifying." });
+      }
+
+      const ledgerClaim = await Event.updateOne(
+        {
+          _id: eventDoc._id,
+          status: { $nin: ["canceled", "completed", "closed"] },
+          "payment.balance": { $gte: Number(pending.amount) },
+          "payment.ledgerVersion": eventDoc.payment?.ledgerVersion == null
+            ? { $in: [null, 0] }
+            : Number(eventDoc.payment.ledgerVersion),
+        },
+        {
+          $inc: {
+            __v: 1,
+            "payment.ledgerVersion": 1,
+            "payment.paidTotal": Number(pending.amount),
+            "payment.balance": -Number(pending.amount),
+          },
+        }
+      );
+      if (ledgerClaim.modifiedCount !== 1) {
+        return res.status(409).json({ message: "Event billing changed while this payment was being verified. Reload and try again." });
+      }
+
+      const verified = await Payment.findOneAndUpdate(
+        {
+          _id: pending._id,
+          status: "pending_verification",
+          "manualVerification.submittedBy": { $ne: req.user.id },
+        },
+        {
+          $set: {
+            status: "recorded",
+            "manualVerification.verifiedBy": req.user.id,
+            "manualVerification.verifiedAt": new Date(),
+          },
+        },
+        { new: true, runValidators: true }
+      );
+      if (!verified) {
+        await Event.updateOne(
+          { _id: eventDoc._id },
+          { $inc: { "payment.paidTotal": -Number(pending.amount), "payment.balance": Number(pending.amount) } }
+        ).catch(() => {});
+        return res.status(409).json({ message: "This payment was already reviewed. Reload the event." });
+      }
+
+      await syncEventPaymentPolicy(eventDoc._id);
+      await ensurePaymentReceipt(verified._id, { actor: actorFromReq(req) }).catch(
+        (error) =>
+          logger.error("manual_payment_receipt_generation_failed", {
+            paymentId: String(verified._id),
+            eventId: String(eventDoc._id),
+            error,
+          })
+      );
+      if (pending.paymentRequest) {
+        const requestDoc = await PaymentRequest.findById(pending.paymentRequest).lean();
+        const requestPaid = await netRecordedPayments(eventDoc._id, { paymentRequest: pending.paymentRequest });
+        if (requestDoc && requestPaid >= Number(requestDoc.amountRequested) - 0.001) {
+          await PaymentRequest.findByIdAndUpdate(pending.paymentRequest, { status: "completed" });
+        }
+      }
+      req.logActivity?.({
+        action: "update",
+        target: { model: "Payment", id: pending._id },
+        actor: actorFromReq(req),
+        summary: `Independently verified ${pending.method} payment`,
+        request: { ip: req.ip, userAgent: req.get?.("user-agent"), source: "web" },
+      });
+      const fresh = await populatePayment(Payment.findById(pending._id)).lean();
+      return res.json({ success: true, data: fresh });
     } catch (err) {
       return res.status(err.statusCode || 400).json({ message: err.message });
     }
@@ -834,6 +971,16 @@ const paymentCtrl = {
 
       const doc = await Payment.findById(req.params.id);
       if (!doc) return res.status(404).json({ message: "Not found" });
+      if (
+        doc.status === "pending_verification" &&
+        ["amount", "method"].some((field) =>
+          Object.prototype.hasOwnProperty.call(req.body, field)
+        )
+      ) {
+        return res.status(409).json({
+          message: "Void and resubmit a pending manual payment to change its amount or method.",
+        });
+      }
       if (req.body.method === "stripe") {
         return res.status(400).json({
           message: "Stripe payments are recorded only through verified webhooks.",
@@ -847,7 +994,6 @@ const paymentCtrl = {
         "reference",
         "notes",
         "receivedAt",
-        "status",
       ];
 
       for (const field of allowed) {
