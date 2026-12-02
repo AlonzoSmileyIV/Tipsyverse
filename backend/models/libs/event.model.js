@@ -433,6 +433,8 @@ const EventSchema = new mongoose.Schema(
     },
 
     shortCode: { type: String, unique: true, sparse: true },
+    assignee48hReminderSentAt: { type: Date, default: null, index: true },
+    customer48hReminderSentAt: { type: Date, default: null, index: true },
     bartender24hReminderSentAt: { type: Date, default: null, index: true},
     customer24hReminderSentAt: { type: Date, default: null, index: true},
     bartender5mReminderSentAt: { type: Date, default: null, index: true },

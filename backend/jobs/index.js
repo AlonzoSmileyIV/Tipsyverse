@@ -4,6 +4,7 @@ import dailyLicenseExpiryReminderJob from "./libs/dailyLicenseExpiryReminder.job
 import dailyDeactivatedCleanup from "./libs/dailyDeactivatedCleanup.job.js";
 import tenMinuteBartender24hReminderJob from "./libs/tenMinuteBartender24hReminder.job.js";
 import tenMinuteCustomer24hReminderJob from "./libs/tenMinuteCustomer24hReminder.job.js";
+import tenMinuteEvent48hReminderJob from "./libs/tenMinuteEvent48hReminder.job.js";
 import tenMinuteCheckCompletedEventsJob from "./libs/tenMinuteCheckCompletedEvents.job.js";
 import minuteEventClockInReminderJob from "./libs/minuteEventClockInReminder.job.js";
 import { startJobLeadership } from "./libs/jobLeadership.js";
@@ -26,6 +27,7 @@ const initializeScheduledJobs = () => {
     hourlyTempFileCleanupJob(),
     hourlyCloudinaryCleanupJob(),
     tenMinuteCheckCompletedEventsJob(),
+    tenMinuteEvent48hReminderJob(),
     tenMinuteBartender24hReminderJob(),
     tenMinuteCustomer24hReminderJob(),
     minuteEventClockInReminderJob(),
