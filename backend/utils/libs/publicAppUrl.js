@@ -4,6 +4,12 @@ export const publicAppUrl = (env = process.env) => {
 
   try {
     const url = new URL(configured);
+    if (
+      env.NODE_ENV === "production" &&
+      ["localhost", "127.0.0.1", "::1"].includes(url.hostname)
+    ) {
+      return "https://www.tipsyverse.com";
+    }
     if (url.hostname === "tipsyverse.com") {
       url.hostname = "www.tipsyverse.com";
     }

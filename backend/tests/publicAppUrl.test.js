@@ -25,3 +25,20 @@ test("preserves explicitly configured non-production origins", () => {
     "http://localhost:3000"
   );
 });
+
+test("production email links never expose a localhost frontend URL", () => {
+  assert.equal(
+    publicAppUrl({
+      NODE_ENV: "production",
+      PUBLIC_APP_URL: "http://localhost:3000/",
+    }),
+    "https://www.tipsyverse.com"
+  );
+  assert.equal(
+    `${publicAppUrl({
+      NODE_ENV: "production",
+      FRONTEND_URL: "http://127.0.0.1:3000",
+    })}/bartend/schedule`,
+    "https://www.tipsyverse.com/bartend/schedule"
+  );
+});
