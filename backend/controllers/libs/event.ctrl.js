@@ -38,6 +38,7 @@ import {
 import { assertBartendersCompliantForEvent } from "../../utils/libs/bartenderCompliance.js";
 import { resolveVenueTimezone } from "../../utils/libs/resolveVenueTimezone.js";
 import { cancelStripePaymentIntents } from "../../utils/libs/cancelStripePaymentIntents.js";
+import { invoiceTotalWithAppliedDiscount } from "../../utils/libs/eventInvoicePricing.js";
 import {
   CUSTOMER_CANCELLATION_REASONS,
   STAFF_CANCELLATION_REASONS,
@@ -2878,16 +2879,26 @@ const eventCtrl = {
       }
 
       if (patch.billingOverride) {
-        const nextTotal = patch.billingOverride.enabled
-          ? patch.billingOverride.amount
-          : Math.max(
-              0,
-              Math.round(
-                (computeEventTotals(evt.toObject({ depopulate: true })).total +
-                  (Number(evt.options?.procurementActualCost) || 0)) *
-                  100
-              ) / 100
-            );
+        const roundMoney = (value) =>
+          Math.max(0, Math.round((Number(value) || 0) * 100) / 100);
+        let nextTotal = patch.billingOverride.amount;
+        if (!patch.billingOverride.enabled) {
+          const computedTotal = roundMoney(
+            computeEventTotals(evt.toObject({ depopulate: true })).total
+          );
+          const couponCode = String(evt.payment?.couponCode || "").trim();
+          const coupon = couponCode ? await lookupCoupon(couponCode) : null;
+          const repriced = invoiceTotalWithAppliedDiscount({
+            computedTotal,
+            procurementActualCost: evt.options?.procurementActualCost,
+            coupon,
+            // Once a discount is applied to an invoice, expiry or later
+            // deactivation of the coupon must not silently take it back.
+            persistedCouponDiscount: evt.payment?.couponDiscount,
+          });
+          nextTotal = repriced.total;
+          evt.set("payment.couponDiscount", repriced.couponDiscount);
+        }
         const paidTotal = Number(evt.payment?.paidTotal) || 0;
         evt.set("payment.total", nextTotal);
         evt.set("payment.balance", Math.max(0, nextTotal - paidTotal));
