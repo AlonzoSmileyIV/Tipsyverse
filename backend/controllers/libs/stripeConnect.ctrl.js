@@ -54,9 +54,15 @@ const publicConnectState = (state = {}) => ({
   updatedAt: state.updatedAt || null,
 });
 
+export const CONNECT_ACCOUNT_SELECT =
+  "+bartenderProfile.stripeConnect.accountId";
+
 const loadUser = (userId) =>
   User.findById(userId)
-    .select("fullName email role bartenderProfile +bartenderProfile.stripeConnect.accountId")
+    // The rest of the user document is selected normally. Selecting both the
+    // parent `bartenderProfile` path and this hidden child causes MongoDB to
+    // reject the projection as a path collision.
+    .select(CONNECT_ACCOUNT_SELECT)
     .exec();
 
 const ensureBartenderProfile = (user) => {

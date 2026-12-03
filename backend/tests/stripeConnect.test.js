@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import userRouter from "../routers/libs/user.routers.js";
 import { UserModel } from "../models/index.js";
-import { connectStateFromAccount } from "../controllers/libs/stripeConnect.ctrl.js";
+import {
+  CONNECT_ACCOUNT_SELECT,
+  connectStateFromAccount,
+} from "../controllers/libs/stripeConnect.ctrl.js";
 
 const route = (method, path) =>
   userRouter.stack.find(
@@ -42,6 +45,17 @@ test("bartender profiles persist Connect state without exposing the account id",
     undefined,
     "unconfigured users must not collide in the sparse unique index"
   );
+});
+
+test("Connect user lookup includes the hidden account without a parent path collision", () => {
+  const projection = UserModel.findById("6ade83a982337e49ab1fad30")
+    .select(CONNECT_ACCOUNT_SELECT)
+    .projection();
+
+  assert.deepEqual(projection, {
+    "+bartenderProfile.stripeConnect.accountId": 1,
+  });
+  assert.equal(projection.bartenderProfile, undefined);
 });
 
 test("connected account status is derived from Stripe capability state", () => {
