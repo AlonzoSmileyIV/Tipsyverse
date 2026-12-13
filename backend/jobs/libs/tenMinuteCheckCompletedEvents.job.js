@@ -1,13 +1,20 @@
 import cron from "node-cron";
-import { EventModel as Event } from "../../models/index.js";
+import {
+  AssignmentModel as Assignment,
+  EventModel as Event,
+} from "../../models/index.js";
 import { sendEmail } from "../../utils/index.js";
+import { getRequiredBartenderCount } from "../../utils/libs/eventSummary.js";
+import { syncEventPaymentPolicy } from "../../utils/libs/syncEventPaymentPolicy.js";
 
 const checkCompletedEvents = async () => {
   try {
     const now = new Date(); // UTC
 
     const endedEvents = await Event.find({
-      status: { $in: ["confirmed"] },
+      status: {
+        $in: ["confirmed", "submitted", "ready_to_assign", "selecting", "bidding"],
+      },
       endAt: { $lte: now },
       completionEmailSentAt: null,
     }).limit(200);
@@ -15,8 +22,27 @@ const checkCompletedEvents = async () => {
     let processed = 0;
 
     for (const event of endedEvents) {
+      // Detail/repricing saves historically could restore a stale workflow
+      // status after assignment. Recover only when staffing proves that the
+      // ended event had reached the fully assigned state.
+      if (event.status !== "confirmed") {
+        const requiredBartenders = getRequiredBartenderCount(event, 1);
+        const assignedBartenders = await Assignment.countDocuments({
+          event: event._id,
+          status: "active",
+        });
+        if (requiredBartenders <= 0 || assignedBartenders < requiredBartenders) {
+          continue;
+        }
+      }
+
+      await syncEventPaymentPolicy(event._id);
       const updated = await Event.updateOne(
-        { _id: event._id, completionEmailSentAt: null },
+        {
+          _id: event._id,
+          status: event.status,
+          completionEmailSentAt: null,
+        },
         {
           $set: {
             status: "completed",
