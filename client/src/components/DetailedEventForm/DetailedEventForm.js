@@ -163,6 +163,10 @@ const getNextWeekendWindow = () => {
 /* ----------------------- main event detail component ----------------------- */
 const DetailedEventForm = ({ event, readOnly = true, onClose, onSaved, initialStep = 0, onStepChange }) => {
   const loggedInUser = useSelector((state) => state.users.loggedInUser)?.user;
+  const loggedInUserPosition = String(
+    loggedInUser?.employeeDetails?.position?.name || loggedInUser?.positionName || ""
+  ).trim().toLowerCase();
+  const loggedInUserIsOwner = ["owner", "owners"].includes(loggedInUserPosition);
   const dispatch = useDispatch();
 
   // UI state
@@ -2784,7 +2788,9 @@ const DetailedEventForm = ({ event, readOnly = true, onClose, onSaved, initialSt
       setAlertType("success");
       setAlertMsg(
         res.data.data.status === "pending_verification"
-          ? "Payment submitted. A different staff member must verify it before it counts as paid."
+          ? loggedInUserIsOwner
+            ? "Payment submitted. Verify it before it counts as paid."
+            : "Payment submitted. A different staff member must verify it before it counts as paid."
           : "Payment recorded successfully."
       );
       setAlertOpen(true);
@@ -2811,7 +2817,7 @@ const DetailedEventForm = ({ event, readOnly = true, onClose, onSaved, initialSt
       setManualVerificationPayment(null);
       setManualVerificationPassword("");
       setAlertType("success");
-      setAlertMsg("Manual payment independently verified and added to the event ledger.");
+      setAlertMsg("Manual payment verified and added to the event ledger.");
       setAlertOpen(true);
     } catch (error) {
       setAlertType("error");
@@ -4645,7 +4651,7 @@ We wanted to confirm the details you entered and ask a few quick questions so we
 
               {["cash", "check"].includes(paymentProvider) && (
                 <Alert severity="info" sx={{ mb: 2 }}>
-                  Record the payment received below. It will not count toward the event balance until a different staff member independently verifies it.
+                  Record the payment received below. It will not count toward the event balance until {loggedInUserIsOwner ? "you verify it" : "a different staff member independently verifies it"}.
                 </Alert>
               )}
 
@@ -6055,7 +6061,7 @@ We wanted to confirm the details you entered and ask a few quick questions so we
             {["cash", "check"].includes(paymentForm.method) && (
               <>
                 <Alert severity="warning">
-                  Your password confirms you received this payment. A different staff member must verify it before the event is marked paid.
+                  Your password confirms you received this payment. {loggedInUserIsOwner ? "Verify it before the event is marked paid." : "A different staff member must verify it before the event is marked paid."}
                 </Alert>
                 <TextField
                   fullWidth
@@ -6141,7 +6147,7 @@ We wanted to confirm the details you entered and ask a few quick questions so we
         <DialogContent>
           <Stack spacing={2} sx={{ mt: 1 }}>
             <Alert severity="info">
-              Confirm that you independently checked the {manualVerificationPayment?.method} and amount of {fmtMoney(manualVerificationPayment?.amount)}. You cannot verify a payment you submitted.
+              Confirm that you checked the {manualVerificationPayment?.method} and amount of {fmtMoney(manualVerificationPayment?.amount)}. {loggedInUserIsOwner ? "As the owner, you may verify a payment you submitted." : "You cannot verify a payment you submitted."}
             </Alert>
             {manualVerificationPayment?.manualVerification?.checkNumber && (
               <Typography>

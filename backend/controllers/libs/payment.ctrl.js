@@ -48,6 +48,10 @@ const stripeClient = () => {
 };
 
 const isStaff = (user) => ["admin", "employee"].includes(user?.role);
+const hasOwnerPosition = (user) =>
+  ["owner", "owners"].includes(
+    String(user?.employeeDetails?.position?.name || "").trim().toLowerCase()
+  );
 export const canApplyStripePaymentStatus = (currentStatus, nextStatus) => {
   const current = String(currentStatus || "");
   const next = String(nextStatus || "");
@@ -776,10 +780,13 @@ const paymentCtrl = {
       if (!req.body?.password) {
         return res.status(400).json({ message: "Enter your password to verify this payment." });
       }
-      const verifier = await User.findById(req.user.id).select("+passwordHash");
+      const verifier = await User.findById(req.user.id)
+        .select("+passwordHash employeeDetails.position")
+        .populate("employeeDetails.position", "name");
       if (!verifier?.passwordHash || !(await bcrypt.compare(req.body.password, verifier.passwordHash))) {
         return res.status(401).json({ message: "Password verification failed." });
       }
+      const verifierIsOwner = hasOwnerPosition(verifier);
 
       const pending = await Payment.findOne({
         _id: req.params.id,
@@ -787,7 +794,10 @@ const paymentCtrl = {
         status: "pending_verification",
       }).lean();
       if (!pending) return res.status(404).json({ message: "Pending manual payment not found." });
-      if (String(pending.manualVerification?.submittedBy || pending.collectedBy) === String(req.user.id)) {
+      if (
+        !verifierIsOwner &&
+        String(pending.manualVerification?.submittedBy || pending.collectedBy) === String(req.user.id)
+      ) {
         return res.status(409).json({ message: "A different staff member must verify this payment." });
       }
 
@@ -820,12 +830,15 @@ const paymentCtrl = {
         return res.status(409).json({ message: "Event billing changed while this payment was being verified. Reload and try again." });
       }
 
-      const verified = await Payment.findOneAndUpdate(
-        {
+      const verificationFilter = {
           _id: pending._id,
           status: "pending_verification",
-          "manualVerification.submittedBy": { $ne: req.user.id },
-        },
+      };
+      if (!verifierIsOwner) {
+        verificationFilter["manualVerification.submittedBy"] = { $ne: req.user.id };
+      }
+      const verified = await Payment.findOneAndUpdate(
+        verificationFilter,
         {
           $set: {
             status: "recorded",
