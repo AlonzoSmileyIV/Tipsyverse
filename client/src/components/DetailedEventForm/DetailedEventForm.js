@@ -350,6 +350,11 @@ const DetailedEventForm = ({ event, readOnly = true, onClose, onSaved, initialSt
       const shouldSyncItems = eventChanged || incomingItems.length > 0;
       return {
         ...current,
+        // Workflow endpoints (confirmation, assignment, completion, and
+        // cancellation) own status changes. Keep the editor aligned with the
+        // latest server event so a later detail or reimbursement save cannot
+        // restore a stale workflow status.
+        status: event?.status || current.status,
         procurementRequested:
           event?.options?.procurementRequested ||
           current.procurementRequested ||
@@ -2476,7 +2481,6 @@ const DetailedEventForm = ({ event, readOnly = true, onClose, onSaved, initialSt
       private: !!form.private,
       bartenderNotes: form.bartenderNotes,
       internalNotes: form.internalNotes,
-      status: form.status,
     };
   }, [
     form,

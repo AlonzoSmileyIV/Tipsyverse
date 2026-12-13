@@ -2494,7 +2494,6 @@ const eventCtrl = {
         "needs",
         "billingAddress",
         "paymentMethod",
-        "status",
         "visibility",
         "billingOverride",
         "pricing",
